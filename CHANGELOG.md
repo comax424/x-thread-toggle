@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-10
+
+### Added
+
+- Support for X's new web app (“x-web”), which X has been rolling out since December 2026 and with which the extension
+  stopped working (no buttons, no automatic expansion). The previous web app keeps working as before.
+  - Replies are loaded with the same `TweetDetail` query; its ID and X's public web token are read from X's code,
+    because the new web app loads conversations on X's server and sends no request the extension could observe.
+  - Posts and buttons are recognised by the new page structure (`data-href`, `data-engagement-action`), including rows
+    in which X shows a reply and a reply to it together.
+  - Like, repost and bookmark go through the new web app's own request handling, which adds the device-bound signature
+    X now requires for these actions. Reply, quote and follow open X's own view of the post or profile.
+  - The profile card loads accounts with the new web app's `UserByScreenName` query.
+  - “Widen middle column” works with the new layout.
+- Render test: a reply in the new web app's format.
+
+### Known limitations with the new web app
+
+- Simple post layout (no ⋯ menu, no Grok button); X's “Show probable spam” button is not clicked automatically.
+
 ## [1.4.1] - 2026-11-10
 
 Same features as 1.4.0.
@@ -126,7 +146,8 @@ Same features as 1.4.0.
 - Reading view with reply, repost/quote, like, views, bookmark and share actions; name and avatar link to the profile.
 - Optional wider middle column (1000 px) on large windows; 16 px indentation per level.
 
-[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.4.1...HEAD
+[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/comax424/x-thread-toggle/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/comax424/x-thread-toggle/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/comax424/x-thread-toggle/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/comax424/x-thread-toggle/compare/v1.3.0...v1.3.2

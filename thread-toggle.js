@@ -37,19 +37,94 @@
     return origSetHeader.apply(this, arguments);
   };
 
+  // --- 1b. X' neuer Web-Client „x-web“ (seit Dezember 2026) ---
+  // x-web lädt Unterhaltungen serverseitig, im Browser fällt keine TweetDetail-Anfrage zum Mitlesen an. Die
+  // Erweiterung baut sie deshalb selbst wie x-web: Abfrage-IDs (Relay, ändern sich mit jedem Deploy) und den
+  // öffentlichen Bearer-Token aus x-web' Code, CSRF-Token aus dem Cookie ct0.
+  const xwebScripts = new Set();
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (/\/x-web\/.+\.js$/.test(e.name)) xwebScripts.add(e.name);
+  }).observe({ type: 'resource', buffered: true });
+  const isXweb = () => xwebScripts.size > 0 || !!document.querySelector('script[src*="/x-web/"]');
+
+  let xweb = null;
+  function xwebCode() {
+    xweb ??= (async () => {
+      for (const s of document.querySelectorAll('script[src*="/x-web/"], link[href*="/x-web/"][href$=".js"]')) xwebScripts.add(s.src || s.href);
+      const found = { ops: {}, bearer: null };
+      await Promise.all([...xwebScripts].map(async (u) => {
+        const src = await fetch(u, { cache: 'force-cache' }).then((r) => r.text()).catch(() => '');
+        for (const m of src.matchAll(/id:`([\w-]+)`,metadata:\{\},name:`(\w+)`,operationKind:`(\w+)`,text:null(?:,providedVariables:\{([^}]*)\})?/g)) {
+          found.ops[m[2]] = { id: m[1], kind: m[3], provided: [...(m[4] || '').matchAll(/(__relay_internal__pv__\w+):/g)].map((p) => p[1]) };
+        }
+        found.bearer ??= src.match(/AAAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%]{60,}/)?.[0];
+      }));
+      return found;
+    })();
+    return xweb;
+  }
+  // Abfrage-ID einer Operation; fehlt sie, ist der Teil von x-web' Code evtl. noch nicht geladen – später neu suchen
+  async function xwebOp(name) {
+    const code = await xwebCode();
+    if (!code.ops[name] || !code.bearer) {
+      xweb = null;
+      throw new Error(msg('errChanged'));
+    }
+    return code.ops[name];
+  }
+  const cookie = (name) => document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`))?.[1];
+
+  // x-web liefert Beiträge in einem neuen Schema; umgeformt in das alte, das Darstellung und Aktionen lesen
+  function normalize(t) {
+    if (!t?.details || t.legacy?.full_text !== undefined) return t;
+    const d = t.details;
+    const c = t.counts || {};
+    const p = t.perspective || {};
+    t.legacy = {
+      ...t.legacy,
+      full_text: d.full_text ?? '',
+      display_text_range: d.display_text_range,
+      created_at: new Date(d.created_at_ms).toISOString(),
+      reply_count: c.reply_count ?? 0,
+      retweet_count: c.retweet_count ?? 0,
+      favorite_count: c.favorite_count ?? 0,
+      quote_count: c.quote_count ?? 0,
+      bookmark_count: c.bookmark_count ?? 0,
+      favorited: !!p.favorited,
+      retweeted: !!p.retweeted,
+      bookmarked: !!p.bookmarked,
+      conversation_muted: !!t.conversation_muted,
+      in_reply_to_status_id_str: t.reply_to_results?.rest_id,
+      entities: { ...t.legacy?.entities, urls: t.url_entities || [] },
+      extended_entities: { media: t.media_entities2 || [] },
+    };
+    const q = normalize(unwrap(t.quoted_tweet_results?.result));
+    if (q) t.quoted_status_result = { result: q };
+    return t;
+  }
+
   // --- 2. Antworten eines Beitrags laden ---
-  async function fetchReplies(tweetId, cursor) {
-    if (!template) throw new Error(msg('errReload'));
-    const url = new URL(template.url, location.origin);
-    const vars = JSON.parse(url.searchParams.get('variables'));
-    vars.focalTweetId = tweetId;
-    vars.referrer = 'tweet';
+  async function tweetDetailUrl(tweetId, cursor) {
+    if (template) { // alter Client: X' eigene Anfrage mit anderem Beitrag
+      const url = new URL(template.url, location.origin);
+      const vars = JSON.parse(url.searchParams.get('variables'));
+      vars.focalTweetId = tweetId;
+      vars.referrer = 'tweet';
+      if (cursor) vars.cursor = cursor;
+      else delete vars.cursor;
+      url.searchParams.set('variables', JSON.stringify(vars));
+      return url;
+    }
+    const op = await xwebOp('TweetDetail');
+    const vars = { focalTweetId: tweetId, referrer: 'tweet', rankingMode: 'Relevance', withFocalTweet: false };
     if (cursor) vars.cursor = cursor;
-    else delete vars.cursor;
-    url.searchParams.set('variables', JSON.stringify(vars));
-    const headers = { ...template.headers };
-    delete headers['x-client-transaction-id']; // gilt nur für die Original-Anfrage, wird nicht benötigt
-    const res = await fetch(url, { headers, credentials: 'include' });
+    for (const p of op.provided) vars[p] = true; // Feature-Schalter, die x-web selbst setzt
+    return `https://api.x.com/graphql/${op.id}/TweetDetail?variables=${encodeURIComponent(JSON.stringify(vars))}`;
+  }
+
+  async function fetchReplies(tweetId, cursor) {
+    const url = await tweetDetailUrl(tweetId, cursor);
+    const res = await fetch(url, { headers: await sessionHeaders(), credentials: 'include' });
     const remaining = res.headers.get('x-rate-limit-remaining');
     if (remaining !== null) rateRemaining = Number(remaining);
     if (res.status === 429) throw new Error(msg('errLimit'));
@@ -85,7 +160,44 @@
     return { queryId: m[1], features: m[2] ? m[2].replace(/"/g, '').split(',') : [] };
   }
 
+  // x-web: Abfragen und Aktionen über x-web' eigenes Relay-Netzwerk (React-Kontext der Seite). Dessen Middleware
+  // hängt x-client-transaction-id und die gerätegebundene Sitzungssignatur an, die x-web für Like, Repost,
+  // Lesezeichen und Posten verlangt (x-twitter-session-signature) – nachbauen lässt sich das nicht.
+  function xwebRelay() {
+    for (const start of document.querySelectorAll('[role="article"], main')) {
+      const key = Object.keys(start).find((k) => k.startsWith('__reactFiber$'));
+      for (let f = key && start[key]; f; f = f.return) {
+        const v = f.memoizedProps?.value;
+        if (v?.environment?.getNetwork) return v.environment;
+      }
+    }
+    throw new Error(msg('errChanged'));
+  }
+  async function xwebExecute(name, variables) {
+    const op = await xwebOp(name);
+    const vars = { ...variables };
+    for (const p of op.provided) vars[p] ??= true;
+    const params = { id: op.id, cacheID: op.id, name, operationKind: op.kind, text: null, metadata: {} };
+    const res = await xwebRelay().getNetwork().execute(params, vars, { force: true }).toPromise();
+    if (res?.errors?.length) throw new Error(res.errors[0].message);
+    return res?.data;
+  }
+  // Aktionen des alten Clients -> gleichwertige Operation in x-web und deren Variablen
+  const XWEB_MUTATIONS = {
+    FavoriteTweet: ['FavoriteTweet', (v) => ({ tweetId: v.tweet_id, engagementRequest: null })],
+    UnfavoriteTweet: ['likeButtonControlUnfavoriteMutation', (v) => ({ tweetId: v.tweet_id, engagementRequest: null })],
+    CreateRetweet: ['CreateRetweet', (v) => ({ tweetId: v.tweet_id, engagementRequest: null })],
+    DeleteRetweet: ['retweetButtonUnretweetMutation', (v) => ({ tweetId: v.source_tweet_id })],
+    CreateBookmark: ['BookmarkAdd', (v) => ({ tweetId: v.tweet_id })],
+    DeleteBookmark: ['BookmarkDelete', (v) => ({ tweetId: v.tweet_id })],
+  };
+
   async function mutate(name, variables) {
+    if (!template && isXweb()) {
+      const m = XWEB_MUTATIONS[name];
+      if (!m) throw new Error(msg('errChanged'));
+      return xwebExecute(m[0], m[1](variables));
+    }
     if (!template) throw new Error(msg('errReload'));
     const op = await operation(name);
     const path = `/i/api/graphql/${op.queryId}/${name}`;
@@ -107,12 +219,24 @@
     return Object.fromEntries(op.features.map((f) => [f, known[f] ?? false]));
   }
 
-  // Sitzungs-Header aus X' TweetDetail-Anfrage; lesende Abfragen brauchen keine x-client-transaction-id
-  function sessionHeaders() {
-    if (!template) throw new Error(msg('errReload'));
-    const headers = { ...template.headers };
-    delete headers['x-client-transaction-id'];
-    return headers;
+  // Sitzungs-Header aus X' TweetDetail-Anfrage (alter Client) oder wie x-web sie baut; lesende Abfragen
+  // brauchen keine x-client-transaction-id
+  async function sessionHeaders() {
+    if (template) {
+      const headers = { ...template.headers };
+      delete headers['x-client-transaction-id'];
+      return headers;
+    }
+    if (!isXweb()) throw new Error(msg('errReload'));
+    const { bearer } = await xwebCode();
+    if (!bearer) throw new Error(msg('errChanged'));
+    return {
+      authorization: `Bearer ${bearer}`,
+      'x-csrf-token': cookie('ct0'),
+      'x-twitter-auth-type': 'OAuth2Session',
+      'x-twitter-active-user': 'yes',
+      'x-twitter-client-language': document.documentElement.lang || 'en',
+    };
   }
 
   async function checked(res) {
@@ -124,7 +248,12 @@
 
   // Lesende GraphQL-Abfrage (z. B. UserByScreenName)
   async function query(name, variables, fieldToggles) {
-    const headers = sessionHeaders();
+    if (!template && isXweb()) {
+      if (name !== 'UserByScreenName') throw new Error(msg('errChanged'));
+      const data = await xwebExecute(name, { screenName: variables.screen_name, withIdentity: false });
+      return { user: data?.user_result_by_screen_name };
+    }
+    const headers = await sessionHeaders();
     const op = await operation(name);
     const params = new URLSearchParams({
       variables: JSON.stringify(variables),
@@ -137,10 +266,16 @@
   // X' ältere REST-Schnittstelle (Folgen, „Gefolgt von“), aufgebaut wie in X' eigenem apiClient:
   // /i/api/1.1/<endpunkt>.json, POST-Daten als Formular
   async function rest(method, endpoint, params) {
-    const headers = sessionHeaders();
+    const headers = await sessionHeaders();
     const path = `/i/api/1.1/${endpoint}.json`;
     const body = new URLSearchParams(params);
-    if (method === 'GET') return checked(await fetch(`${path}?${body}`, { headers, credentials: 'include' }));
+    if (method === 'GET') {
+      const base = template ? '' : 'https://api.x.com'; // x-web ruft die REST-Schnittstelle über api.x.com auf
+      return checked(await fetch(`${base}${template ? path : `/1.1/${endpoint}.json`}?${body}`, { headers, credentials: 'include' }));
+    }
+    // Schreibende REST-Aufrufe (Folgen, Stummschalten, Blockieren) brauchen eine Transaction-ID, die nur der alte
+    // Client liefert; in x-web führen die Buttons deshalb zu X' eigener Ansicht
+    if (!template && isXweb()) throw new Error(msg('errChanged'));
     headers['content-type'] = 'application/x-www-form-urlencoded';
     headers['x-client-transaction-id'] = await transactionId(path);
     return checked(await fetch(path, { method, headers, credentials: 'include', body }));
@@ -151,7 +286,9 @@
     return result?.__typename === 'Tweet' ? result : null;
   }
 
-  // Liefert nur direkte Antworten auf parentId (Vorgänger-Beiträge und Ketten fallen heraus)
+  // Liefert nur direkte Antworten auf parentId (Vorgänger-Beiträge und Ketten fallen heraus).
+  // Alter Client: entryType/itemContent/cursorType, x-web: __typename/content/cursor_type
+  const isCursor = (x) => (x?.entryType || x?.itemType || x?.__typename) === 'TimelineTimelineCursor';
   function parseReplies(json, parentId) {
     const instructions = json?.data?.threaded_conversation_with_injections_v2?.instructions || [];
     const replies = [];
@@ -161,15 +298,17 @@
     for (const ins of instructions) {
       for (const entry of ins.entries || []) {
         const c = entry.content;
-        const cur = c.entryType === 'TimelineTimelineCursor' ? c : c.itemContent?.itemType === 'TimelineTimelineCursor' ? c.itemContent : null;
+        const inner = c.itemContent || c.content;
+        const cur = isCursor(c) ? c : isCursor(inner) ? inner : null;
         if (cur) {
-          if (cur.cursorType?.startsWith('ShowMoreThreads')) spamCursor = cur.value;
-          else if (cur.cursorType !== 'Top') cursor = cur.value;
+          const type = cur.cursorType ?? cur.cursor_type;
+          if (type?.startsWith('ShowMoreThreads')) spamCursor = cur.value;
+          else if (type !== 'Top') cursor = cur.value;
           continue;
         }
-        const items = c.items ? c.items.map((i) => i.item.itemContent) : [c.itemContent];
+        const items = c.items ? c.items.map((i) => i.item.itemContent || i.item.content) : [inner];
         for (const ic of items) {
-          const t = unwrap(ic?.tweet_results?.result);
+          const t = normalize(unwrap(ic?.tweet_results?.result));
           if (t && t.legacy?.in_reply_to_status_id_str === parentId && !seen.has(t.rest_id)) {
             seen.add(t.rest_id);
             replies.push(t);
@@ -955,6 +1094,7 @@
     b.addEventListener('click', (e) => {
       e.preventDefault();
       if (b.disabled) return;
+      if (!template && isXweb()) return navigate(`/${u.handle}`); // x-web: Folgen in X' eigenem Profil
       if (state === 'none') return run('friendships/create', i.protected ? 'pending' : 'following');
       // Rückfrage wie bei X, hier direkt in der Karte
       box.querySelector('.xtt-card-confirm')?.remove();
@@ -1069,6 +1209,8 @@
       svg ||= ICON_TESTID[name] && document.querySelector(`article [data-testid="${ICON_TESTID[name]}"] svg`);
       if (!svg && name === 'views') svg = document.querySelector('article [role="group"] a[href$="/analytics"] svg');
       if (!svg && name === 'share') svg = [...(document.querySelector('article [role="group"]')?.querySelectorAll('button svg') || [])].at(-1);
+      // x-web: sprachneutrale Kennungen an den Aktionsbuttons, Aufrufe als Link auf /analytics
+      svg ||= document.querySelector(name === 'views' ? '[role="article"] a[href$="/analytics"] svg' : `[role="article"] [data-engagement-action="${name}"] svg`);
       if (!svg) return el('span', null, ICON_FALLBACK[name]);
       iconCache[key] = svg.cloneNode(true);
     }
@@ -1151,6 +1293,8 @@
     }
 
     function openComposer(mode) {
+      // x-web lädt sein Antwortfeld erst bei Bedarf und signiert Beiträge gerätegebunden: dort X' eigene Ansicht öffnen
+      if (!template && isXweb()) return navigate(`/${u.handle}/status/${id}`);
       const box = el('div', 'xtt-composer');
       const ta = el('textarea');
       ta.rows = 3;
@@ -1431,13 +1575,18 @@
   const nodes = new Map(); // tweetId -> Knoten; bleibt erhalten, wenn X Zellen beim Scrollen neu aufbaut
   let confirmedPath = null; // Pfad, dessen Hauptbeitrag X bereits angezeigt hat
 
-  function tweetIdOf(article) {
-    const a = article.querySelector('a[href*="/status/"] time')?.closest('a');
-    return a?.getAttribute('href').match(/\/status\/(\d+)/)?.[1];
+  // Beiträge auf der Seite: alter Client article[data-testid="tweet"], x-web div[role=article] mit data-href
+  // (Antworten) bzw. div[tabindex="-1"][data-navigation-stop] > article (Hauptbeitrag)
+  const POSTS = 'article[data-testid="tweet"][tabindex="0"], [role="article"][data-href*="/status/"]';
+  const FOCAL = 'article[data-testid="tweet"][tabindex="-1"], [data-navigation-stop][tabindex="-1"] > article';
+
+  function tweetIdOf(post) {
+    const href = post.dataset.href || post.querySelector('a[href*="/status/"] time')?.closest('a')?.getAttribute('href');
+    return href?.match(/\/status\/(\d+)/)?.[1];
   }
 
-  function replyCountOf(article) {
-    const label = article.querySelector('[data-testid="reply"]')?.getAttribute('aria-label') || '';
+  function replyCountOf(post) {
+    const label = post.querySelector('[data-testid="reply"], [data-engagement-action="reply"] button')?.getAttribute('aria-label') || '';
     return parseInt((label.match(/[\d.,]+/)?.[0] || '0').replace(/[.,]/g, ''), 10);
   }
 
@@ -1446,11 +1595,12 @@
     if (!pathId) return;
     if (spamEnabled()) clickSpamButton();
     // Beim Runterscrollen baut X den Hauptbeitrag oben ab – dann liegt alles Sichtbare unter ihm
-    const focal = document.querySelector('article[data-testid="tweet"][tabindex="-1"]');
-    if (focal && tweetIdOf(focal) === pathId) confirmedPath = location.pathname;
+    const focal = document.querySelector(FOCAL);
+    if (focal?.querySelector(`a[href$="/status/${pathId}"]`)) confirmedPath = location.pathname;
     // erst automatisch laden, wenn X nach einem Seitenwechsel wirklich den neuen Beitrag gezeigt hat
     const auto = document.documentElement.dataset.xttAutoExpand === '1' && confirmedPath === location.pathname;
-    for (const article of document.querySelectorAll('article[data-testid="tweet"][tabindex="0"]')) {
+    for (const article of document.querySelectorAll(POSTS)) {
+      if (article.closest('.xtt-thread')) continue; // eigene Darstellung
       if (focal && !(focal.compareDocumentPosition(article) & Node.DOCUMENT_POSITION_FOLLOWING)) continue; // Vorgänger überspringen
       const id = tweetIdOf(article);
       const count = replyCountOf(article);
@@ -1460,9 +1610,11 @@
         node.el.style.color = getComputedStyle(article.querySelector('[data-testid="User-Name"]') || article).color;
         nodes.set(id, node);
       }
-      // X verwendet Zellen für andere Beiträge wieder: Knoten des vorherigen Beitrags aus der Zelle nehmen
+      // X verwendet Zellen für andere Beiträge wieder: Knoten entfernen, die nicht mehr direkt hinter ihrem Beitrag
+      // stehen (x-web hat Antwort und Antwort-auf-Antwort im selben Elternelement)
       for (const stale of article.parentElement.querySelectorAll(':scope > .xtt-thread')) {
-        if (stale !== node?.el) stale.remove();
+        const prev = stale.previousElementSibling;
+        if (stale !== node?.el && !(prev?.matches(POSTS) && nodes.get(tweetIdOf(prev))?.el === stale)) stale.remove();
       }
       if (!node) continue;
       if (article.nextElementSibling !== node.el) article.after(node.el);
@@ -1479,13 +1631,13 @@
       if (card.offsetParent !== null) inTree.add(card.dataset.tid); // nur sichtbar aufgeklappte
     }
     // X verwendet Zellen für andere Beiträge wieder: auch schon ausgeblendete Zellen jedes Mal neu prüfen
+    // Alter Client: ganze Zelle ausblenden; x-web zeigt Antwort und Antwort-auf-Antwort in einer Zeile, dort nur den Beitrag
     const cells = new Set(document.querySelectorAll('[data-xtt-dup]'));
-    for (const article of document.querySelectorAll('article[data-testid="tweet"][tabindex="0"]')) {
-      const cell = article.closest('[data-testid="cellInnerDiv"]');
-      if (cell) cells.add(cell);
+    for (const article of document.querySelectorAll(POSTS)) {
+      cells.add(article.closest('[data-testid="cellInnerDiv"]') || article);
     }
     for (const cell of cells) {
-      const article = cell.querySelector('article[data-testid="tweet"][tabindex="0"]');
+      const article = cell.matches(POSTS) ? cell : cell.querySelector(POSTS);
       const dup = !!article && !article.closest('.xtt-thread') && inTree.has(tweetIdOf(article));
       if (dup) cell.dataset.xttDup = '1';
       else delete cell.dataset.xttDup;

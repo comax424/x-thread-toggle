@@ -27,7 +27,7 @@ globalThis.XMLHttpRequest = class { open() {} setRequestHeader() {} addEventList
 globalThis.MutationObserver = class { observe() {} };
 globalThis.requestAnimationFrame = () => {}; globalThis.location = { pathname: '/', origin: 'https://x.com' };
 eval(fs.readFileSync(dir + '/i18n.js', 'utf8'));
-const src = fs.readFileSync(dir + '/thread-toggle.js', 'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.__x = { renderTweet, createNode, hideNativeDuplicates };\n})();');
+const src = fs.readFileSync(dir + '/thread-toggle.js', 'utf8').replace(/\}\)\(\);\s*$/, 'globalThis.__x = { renderTweet, createNode, hideNativeDuplicates, parseReplies };\n})();');
 eval(src);
 const tweet = { rest_id: '1', views: { count: '1234' },
   core: { user_results: { result: { core: { name: 'Test', screen_name: 'test' }, avatar: { image_url: 'a.jpg' } } } },
@@ -80,8 +80,8 @@ const collect = (el, cls, out = []) => { for (const c of el.children) if (typeof
   const card = __x.renderTweet(reply('201'));
   if (card.dataset.tid !== '201') { console.log(`${label} duplicates: FAILED | card without tweet id`); process.exitCode = 1; }
   const nativeCell = (id) => {
-    const cell = { dataset: {} };
-    cell.article = { closest: (s) => (s === '.xtt-thread' ? null : cell),
+    const cell = { dataset: {}, matches: () => false };
+    cell.article = { dataset: {}, closest: (s) => (s === '.xtt-thread' ? null : cell),
       querySelector: () => ({ closest: () => ({ getAttribute: () => `/user/status/${id}` }) }) };
     cell.querySelector = () => cell.article;
     return cell;
@@ -101,4 +101,19 @@ const collect = (el, cls, out = []) => { for (const c of el.children) if (typeof
   const dupOk = open === 'hidden/shown' && closed === 'shown/shown' && reused === 'shown/shown';
   console.log(`${label} duplicates: ${dupOk ? 'OK' : 'FAILED'} | open: ${open} | collapsed: ${closed} | cell reused: ${reused}`);
   if (!dupOk) process.exitCode = 1;
+
+  // X' neuer Web-Client x-web: anderes Antwortschema (entry_id, content.content, cursor_type, details/counts)
+  const xweb = { data: { threaded_conversation_with_injections_v2: { instructions: [{ __typename: 'TimelineAddEntries', entries: [
+    { entry_id: 'conversationthread-301', content: { __typename: 'TimelineTimelineModule', items: [{ entry_id: 'x', item: { content: {
+      __typename: 'TimelineTweet', tweet_results: { result: { __typename: 'Tweet', rest_id: '301', reply_to_results: { rest_id: '100' },
+        core: tweet.core, details: { full_text: 'neu 301', created_at_ms: 1765400000000, display_text_range: [0, 7] },
+        counts: { reply_count: 4, favorite_count: 7 }, perspective: { favorited: true }, url_entities: [], media_entities2: [] } } } } }] } },
+    { entry_id: 'cursor-bottom-1', content: { __typename: 'TimelineTimelineCursor', cursor_type: 'Bottom', value: 'C1' } },
+  ] }] } } };
+  const parsed = __x.parseReplies(xweb, '100');
+  const t = parsed.replies[0];
+  const xwebOk = parsed.replies.length === 1 && parsed.cursor === 'C1' && t.legacy.full_text === 'neu 301'
+    && t.legacy.reply_count === 4 && t.legacy.favorited === true && !!__x.renderTweet(t).dataset.tid;
+  console.log(`${label} x-web schema: ${xwebOk ? 'OK' : 'FAILED'} | replies: ${parsed.replies.length} | cursor: ${parsed.cursor}`);
+  if (!xwebOk) process.exitCode = 1;
 })();

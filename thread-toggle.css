@@ -34,10 +34,18 @@
     width: 1000px !important;
     max-width: 1000px !important;
   }
+  /* x-web: Spaltenbreite als CSS-Variable am App-Rahmen; der Rahmen wächst um dieselben 400 px */
+  html[data-xtt-wide="1"] [data-app-frame] {
+    --x-main-column-width: 1000px;
+    --x-timeline-max-width: 1000px;
+    max-width: 1680px;
+  }
 }
 .xtt-replies[hidden] { display: none; }
 /* X' eigene Kopie eines Beitrags, der schon in der aufgeklappten Thread-Ansicht steht */
 [data-testid="cellInnerDiv"][data-xtt-dup] { display: none !important; }
+[role="article"][data-xtt-dup],
+[role="article"][data-xtt-dup] + .xtt-thread { display: none !important; }
 .xtt-item { margin: 10px 0; }
 
 .xtt-tweet { display: flex; gap: 8px; }

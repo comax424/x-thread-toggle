@@ -98,16 +98,25 @@ category, license and reviewer notes from `amo-metadata.json`; Mozilla reviews i
 
 - The extension only runs on `https://x.com/*` and requests a single permission: `storage`, for its three settings
   (synced with your browser profile via `storage.sync`). In Firefox it declares that it collects no data.
-- It sends requests **only to x.com**, using your existing X session in the browser — exactly like X's own web app.
-  Images are loaded from X's own image servers.
+- It sends requests **only to X's own servers** (x.com and api.x.com), using your existing X session in the browser —
+  exactly like X's own web app. It reads X's own code from X's script server (abs.twimg.com, usually from the browser
+  cache) to find the IDs of X's queries. Images are loaded from X's own image servers.
 - No analytics, no tracking, no third-party servers. Nothing you read or write is stored or sent anywhere else.
 
 ## How it works
 
+X has been rolling out a new web app (“x-web”) since December 2026. The extension supports both the previous and the
+new web app; where they differ, the new one is described in a second sentence.
+
 - **Reading:** The extension observes the `TweetDetail` request X's web app sends when you open a post
   (query ID, feature flags, session headers) and repeats it with the ID of a reply to load that reply's replies.
+  The new web app loads conversations on X's server, so there is nothing to observe: the extension sends the same
+  `TweetDetail` query itself, with the query ID read from X's code and the session headers the new web app uses.
 - **Writing** (like, repost, bookmark, reply): X requires an `x-client-transaction-id` header for these. The extension
   generates it with X's own generator from the page's webpack bundle; query IDs and feature flags are read from X's main bundle at runtime.
+  The new web app additionally signs these actions with a key bound to your device. The extension therefore hands like,
+  repost and bookmark to the new web app's own request handling, which adds the signature. Replying, quoting and
+  following open X's own view of the post or profile instead.
 - **Profile card:** like X's own card it loads the account with `UserByScreenName` and “Followed by …” with
   `friends/following/list` (once per account and page view). Follow, unfollow and cancelling a follow request use
   `friendships/create`, `friendships/destroy` and `friendships/cancel`, the same endpoints X's follow button calls.
@@ -119,6 +128,9 @@ category, license and reviewer notes from `amo-metadata.json`; Mozilla reviews i
 - Only on post pages (`/…/status/…`), not in the home timeline.
 - If X's rate limit is reached, “X rate limit reached” appears — wait a few minutes.
 - “Please reload the page once (F5)” means X has not yet sent a request the extension could learn from.
+- With X's new web app, posts in the thread view use the simple layout (no ⋯ menu, no Grok button), and X's
+  “Show probable spam” button below the replies is not clicked automatically. Replies held back as probable spam are
+  still shown inside the thread view.
 - The extension relies on X's internal web interfaces. If X changes them, it may break; error messages then appear below the buttons.
 - X's terms of service restrict access through unpublished interfaces. Use at your own risk.
 
