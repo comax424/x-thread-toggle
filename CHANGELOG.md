@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-11
+
+Same code as 1.5.2. The version number is for the submission to addons.mozilla.org, because Mozilla accepts every
+version number only once and 1.5.2 went to the signed Firefox file of the GitHub release. No GitHub release.
+
+### Changed
+
+- Add-on listing (`amo-metadata.json`): release notes for the fix, line numbers in the review notes.
+
+## [1.5.2] - 2026-12-11
+
+### Fixed
+
+- Automatic expansion did nothing with X's new web app on many posts: it waits until X shows the opened post, and it
+  recognised that only by a link ending exactly in the post's ID, which many posts there do not have (only links to
+  its analytics, quotes or edit history). Any link to the post now counts.
+- Automatic expansion could stay stopped for good with X's new web app: the remaining request quota is no longer
+  updated by X's own page loads there, so a low value stayed after X's 15-minute window had reset. The extension now
+  also notes when the window ends (`x-rate-limit-reset`) and ignores the old value afterwards.
+
 ## [1.5.1] - 2026-12-11
 
 Same code as 1.5.0. The version number is for the submission to addons.mozilla.org, because Mozilla accepts every
@@ -156,7 +176,9 @@ Same features as 1.4.0.
 - Reading view with reply, repost/quote, like, views, bookmark and share actions; name and avatar link to the profile.
 - Optional wider middle column (1000 px) on large windows; 16 px indentation per level.
 
-[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/comax424/x-thread-toggle/compare/v1.5.2...v1.5.3
+[1.5.2]: https://github.com/comax424/x-thread-toggle/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/comax424/x-thread-toggle/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/comax424/x-thread-toggle/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/comax424/x-thread-toggle/compare/v1.4.0...v1.4.1
