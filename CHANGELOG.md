@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-11
+
 ### Fixed
 
 - Automatic expansion did nothing with X's new web app on many posts: it waits until X shows the opened post, and it
@@ -165,7 +167,8 @@ Same features as 1.4.0.
 - Reading view with reply, repost/quote, like, views, bookmark and share actions; name and avatar link to the profile.
 - Optional wider middle column (1000 px) on large windows; 16 px indentation per level.
 
-[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/comax424/x-thread-toggle/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/comax424/x-thread-toggle/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/comax424/x-thread-toggle/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/comax424/x-thread-toggle/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/comax424/x-thread-toggle/compare/v1.4.0...v1.4.1
