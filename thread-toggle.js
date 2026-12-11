@@ -7,6 +7,15 @@
   const AUTO_REQUESTS_PER_POST = 80; // Budget fürs automatische Aufklappen je geöffnetem Beitrag
   const RATE_RESERVE = 50; // X erlaubt 300 TweetDetail-Abfragen / 15 Min.; der Rest bleibt für X selbst
   let rateRemaining = Infinity;
+  let rateReset = 0; // Ende des 15-Minuten-Fensters (Unix-Sekunden, x-rate-limit-reset)
+  // x-web lädt Beitragsseiten auf dem Server: Der Restwert stammt dort nur aus eigenen Abfragen und veraltet,
+  // sobald X' Fenster abgelaufen ist – danach gilt wieder das volle Kontingent
+  function noteRate(header) {
+    const remaining = header('x-rate-limit-remaining'), reset = header('x-rate-limit-reset');
+    if (remaining !== null) rateRemaining = Number(remaining);
+    if (reset !== null) rateReset = Number(reset);
+  }
+  const rateLeft = () => (rateReset && Date.now() / 1000 >= rateReset ? Infinity : rateRemaining);
   const MAX_SPAM_CLICKS = 10; // so oft klickt die Erweiterung X' Spam-Button pro Beitrag höchstens
   const MAX_SPAM_PAGES = 3; // so viele Spam-Seiten lädt die Thread-Ansicht pro Antwort höchstens nach
   // „wahrscheinlich Spam“ einblenden: Häkchen im Popup, standardmäßig an (kommt über bridge.js)
@@ -125,8 +134,7 @@
   async function fetchReplies(tweetId, cursor) {
     const url = await tweetDetailUrl(tweetId, cursor);
     const res = await fetch(url, { headers: await sessionHeaders(), credentials: 'include' });
-    const remaining = res.headers.get('x-rate-limit-remaining');
-    if (remaining !== null) rateRemaining = Number(remaining);
+    noteRate((name) => res.headers.get(name));
     if (res.status === 429) throw new Error(msg('errLimit'));
     if (!res.ok) throw new Error(msg('errStatus', { status: res.status }));
     return parseReplies(await res.json(), tweetId);
@@ -1470,7 +1478,7 @@
         try {
           let { replies, cursor, spamCursor } = await fetchReplies(tweetId);
           // als „wahrscheinlich Spam“ zurückgehaltene Antworten gleich mitladen
-          for (let i = 0; spamCursor && spamEnabled() && i < MAX_SPAM_PAGES && rateRemaining > RATE_RESERVE; i++) {
+          for (let i = 0; spamCursor && spamEnabled() && i < MAX_SPAM_PAGES && rateLeft() > RATE_RESERVE; i++) {
             const more = await fetchReplies(tweetId, spamCursor);
             replies = replies.concat(more.replies);
             spamCursor = more.spamCursor;
@@ -1533,7 +1541,7 @@
     if (autoRunning) return;
     autoRunning = true;
     const path = autoPath;
-    while (autoPath === path && (autoVisible.length || autoQueue.length) && autoBudget > 0 && rateRemaining > RATE_RESERVE) {
+    while (autoPath === path && (autoVisible.length || autoQueue.length) && autoBudget > 0 && rateLeft() > RATE_RESERVE) {
       autoBudget--;
       const children = await (autoVisible.shift() || autoQueue.shift()).load();
       if (autoPath === path) autoQueue.push(...children); // nach Seitenwechsel nicht in die neue Warteschlange mischen
@@ -1548,8 +1556,7 @@
   let spamClickPath = null; // Beitrag, auf den sich spamClicks bezieht
   let spamClicks = 0;
   function onXTweetDetail() {
-    const remaining = this.getResponseHeader('x-rate-limit-remaining');
-    if (remaining !== null) rateRemaining = Number(remaining);
+    noteRate((name) => this.getResponseHeader(name));
     try {
       if (/"cursorType":"ShowMoreThreads/.test(this.responseText)) spamPath = location.pathname;
     } catch (e) { /* Antwort nicht als Text lesbar */ }
@@ -1561,7 +1568,7 @@
       spamClickPath = location.pathname;
       spamClicks = 0;
     }
-    if (spamClicks >= MAX_SPAM_CLICKS || rateRemaining <= RATE_RESERVE) return;
+    if (spamClicks >= MAX_SPAM_CLICKS || rateLeft() <= RATE_RESERVE) return;
     // Der Button ist die letzte Zelle der Liste: kein Beitrag, genau ein Button, kein data-testid (Text ist sprachabhängig)
     const cell = [...document.querySelectorAll('[data-testid="cellInnerDiv"]')].filter((c) => c.textContent.trim()).at(-1);
     const buttons = cell && !cell.querySelector('article') ? cell.querySelectorAll('button[role="button"]') : [];
@@ -1596,7 +1603,8 @@
     if (spamEnabled()) clickSpamButton();
     // Beim Runterscrollen baut X den Hauptbeitrag oben ab – dann liegt alles Sichtbare unter ihm
     const focal = document.querySelector(FOCAL);
-    if (focal?.querySelector(`a[href$="/status/${pathId}"]`)) confirmedPath = location.pathname;
+    // x-web: nicht jeder Hauptbeitrag hat einen Link genau auf /status/ID, aber immer welche auf /status/ID/…
+    if (focal?.querySelector(`a[href$="/status/${pathId}"], a[href*="/status/${pathId}/"]`)) confirmedPath = location.pathname;
     // erst automatisch laden, wenn X nach einem Seitenwechsel wirklich den neuen Beitrag gezeigt hat
     const auto = document.documentElement.dataset.xttAutoExpand === '1' && confirmedPath === location.pathname;
     for (const article of document.querySelectorAll(POSTS)) {

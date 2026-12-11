@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Automatic expansion did nothing with X's new web app on many posts: it waits until X shows the opened post, and it
+  recognised that only by a link ending exactly in the post's ID, which many posts there do not have (only links to
+  its analytics, quotes or edit history). Any link to the post now counts.
+- Automatic expansion could stay stopped for good with X's new web app: the remaining request quota is no longer
+  updated by X's own page loads there, so a low value stayed after X's 15-minute window had reset. The extension now
+  also notes when the window ends (`x-rate-limit-reset`) and ignores the old value afterwards.
+
 ## [1.5.1] - 2026-12-11
 
 Same code as 1.5.0. The version number is for the submission to addons.mozilla.org, because Mozilla accepts every
