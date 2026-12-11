@@ -98,16 +98,25 @@ Kategorie, Lizenz und Hinweisen für die Prüfer aus `amo-metadata.json`; Mozill
 
 - Die Erweiterung läuft nur auf `https://x.com/*` und verlangt eine einzige Berechtigung: `storage`, für ihre drei Einstellungen
   (über `storage.sync` mit deinem Browserprofil synchronisiert). In Firefox erklärt sie, dass sie keine Daten erhebt.
-- Sie schickt Anfragen **ausschließlich an x.com**, mit deiner bestehenden X-Anmeldung im Browser – genau wie X' eigene Web-App.
-  Bilder kommen von X' eigenen Bildservern.
+- Sie schickt Anfragen **ausschließlich an X' eigene Server** (x.com und api.x.com), mit deiner bestehenden X-Anmeldung im
+  Browser – genau wie X' eigene Web-App. X' eigenen Code liest sie vom Skript-Server von X (abs.twimg.com, meist aus dem
+  Browser-Cache), um die Kennungen von X' Abfragen zu finden. Bilder kommen von X' eigenen Bildservern.
 - Keine Statistik, kein Tracking, keine fremden Server. Nichts, was du liest oder schreibst, wird gespeichert oder anderswohin gesendet.
 
 ## Wie es funktioniert
 
+X verteilt seit Dezember 2026 eine neue Web-App („x-web“). Die Erweiterung unterstützt die bisherige und die neue;
+wo sie sich unterscheiden, beschreibt ein zweiter Satz die neue.
+
 - **Lesen:** Die Erweiterung liest die `TweetDetail`-Anfrage mit, die X' Web-App beim Öffnen eines Beitrags schickt
   (Abfrage-ID, Feature-Flags, Sitzungs-Header), und wiederholt sie mit der ID einer Antwort, um deren Antworten zu laden.
+  Die neue Web-App lädt Unterhaltungen auf X' Server, im Browser gibt es nichts mitzulesen: Die Erweiterung schickt dieselbe
+  `TweetDetail`-Abfrage selbst, mit der Abfrage-ID aus X' Code und den Sitzungs-Headern, die die neue Web-App verwendet.
 - **Schreiben** (Gefällt mir, Repost, Lesezeichen, Antworten): Dafür verlangt X den Header `x-client-transaction-id`. Die Erweiterung
   erzeugt ihn mit X' eigenem Generator aus dem Webpack-Bundle der Seite; Abfrage-IDs und Feature-Flags liest sie zur Laufzeit aus X' Haupt-Bundle.
+  Die neue Web-App signiert diese Aktionen zusätzlich mit einem an dein Gerät gebundenen Schlüssel. Die Erweiterung übergibt
+  Gefällt mir, Repost und Lesezeichen deshalb an die Anfrageverarbeitung der neuen Web-App, die die Signatur anhängt.
+  Antworten, Zitieren und Folgen öffnen stattdessen X' eigene Ansicht des Beitrags bzw. Profils.
 - **Profilkarte:** Wie X' eigene Karte lädt sie das Konto mit `UserByScreenName` und „Gefolgt von …“ mit
   `friends/following/list` nach (einmal pro Konto und Seitenaufruf). Folgen, Entfolgen und das Verwerfen einer Anfrage nutzen
   `friendships/create`, `friendships/destroy` und `friendships/cancel`, dieselben Schnittstellen wie X' Folgen-Button.
@@ -119,6 +128,9 @@ Kategorie, Lizenz und Hinweisen für die Prüfer aus `amo-metadata.json`; Mozill
 - Nur auf Beitragsseiten (`/…/status/…`), nicht in der Startseiten-Timeline.
 - Ist X' Abfrage-Limit erreicht, erscheint „X-Limit erreicht“ – ein paar Minuten warten.
 - „Bitte die Seite einmal neu laden (F5)“ heißt: X hat noch keine Anfrage geschickt, die sich mitlesen ließ.
+- In X' neuer Web-App nutzen Beiträge in der Thread-Ansicht die einfache Darstellung (kein ⋯-Menü, kein Grok-Button),
+  und X' Button „Wahrscheinlichen Spam anzeigen“ unter den Antworten wird nicht automatisch geklickt. Als wahrscheinlicher
+  Spam zurückgehaltene Antworten erscheinen weiterhin in der Thread-Ansicht.
 - Die Erweiterung hängt an X' internen Web-Schnittstellen. Ändert X sie, kann sie brechen; dann erscheinen Fehlermeldungen unter den Buttons.
 - X' Nutzungsbedingungen schränken den Zugriff über nicht veröffentlichte Schnittstellen ein. Nutzung auf eigenes Risiko.
 
